@@ -29,7 +29,13 @@ def find_latest_checkpoint(base_folder):
         logger.info(f"No checkpoint folders found in {base_folder}")
         return None
     checkpoint_folders = [os.path.join(base_folder, folder) for folder in checkpoint_folders]
-    checkpoint_folders.sort(key=lambda x: os.path.getmtime(x), reverse=True)
+    def _checkpoint_num(path):
+        try:
+            return int(os.path.basename(path).split("_")[-1])
+        except ValueError:
+            return -1
+
+    checkpoint_folders.sort(key=_checkpoint_num, reverse=True)
     logger.debug(f"Found checkpoint folder: {checkpoint_folders[0]}")
     return checkpoint_folders[0]
 
