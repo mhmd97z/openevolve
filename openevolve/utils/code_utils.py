@@ -75,6 +75,22 @@ def apply_diff(
     return "\n".join(result_lines)
 
 
+_CLOSED_THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+_UNCLOSED_THINK_RE = re.compile(r"<think>.*\Z", re.DOTALL | re.IGNORECASE)
+
+
+def strip_thinking_blocks(text: str) -> str:
+    """Remove <think>...</think> reasoning blocks (including template-prefilled '... </think>' and truncated '<think>...')."""
+    if not text:
+        return text
+    cleaned = _CLOSED_THINK_RE.sub("", text)
+    close_idx = cleaned.lower().rfind("</think>")
+    if close_idx != -1:
+        cleaned = cleaned[close_idx + len("</think>") :]
+    cleaned = _UNCLOSED_THINK_RE.sub("", cleaned)
+    return cleaned.strip()
+
+
 def extract_diffs(
     diff_text: str, diff_pattern: str = r"<<<<<<< SEARCH\n(.*?)=======\n(.*?)>>>>>>> REPLACE"
 ) -> List[Tuple[str, str]]:
@@ -88,7 +104,8 @@ def extract_diffs(
     Returns:
         List of tuples (search_text, replace_text)
     """
-    diff_blocks = re.findall(diff_pattern, diff_text, re.DOTALL)
+    cleaned_text = strip_thinking_blocks(diff_text)
+    diff_blocks = re.findall(diff_pattern, cleaned_text, re.DOTALL)
     return [(match[0].rstrip(), match[1].rstrip()) for match in diff_blocks]
 
 
@@ -103,21 +120,25 @@ def parse_full_rewrite(llm_response: str, language: str = "python") -> Optional[
     Returns:
         Extracted code or None if not found
     """
+    cleaned_response = strip_thinking_blocks(llm_response)
+    if not cleaned_response:
+        return None
+
     code_block_pattern = r"```" + language + r"\n(.*?)```"
-    matches = re.findall(code_block_pattern, llm_response, re.DOTALL)
+    matches = re.findall(code_block_pattern, cleaned_response, re.DOTALL)
 
     if matches:
         return matches[0].strip()
 
     # Fallback to any code block
     code_block_pattern = r"```(.*?)```"
-    matches = re.findall(code_block_pattern, llm_response, re.DOTALL)
+    matches = re.findall(code_block_pattern, cleaned_response, re.DOTALL)
 
     if matches:
         return matches[0].strip()
 
     # Fallback to plain text
-    return llm_response
+    return cleaned_response
 
 
 def _format_block_lines(lines: List[str], max_line_len: int = 100, max_lines: int = 30) -> str:

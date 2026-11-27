@@ -284,38 +284,21 @@ class PromptSampler:
                     performance_parts.append(f"{name}: {value}")
             performance_str = ", ".join(performance_parts)
 
-            # Determine outcome based on comparison with parent (only numeric metrics)
+            # Determine outcome based on combined_score / fitness comparison with parent
             parent_metrics = program.get("metadata", {}).get("parent_metrics", {})
             outcome = self.template_manager.get_fragment("attempt_mixed_metrics")
-
-            # Safely compare only numeric metrics
             program_metrics = program.get("metrics", {})
 
-            # Check if all numeric metrics improved
-            numeric_comparisons_improved = []
-            numeric_comparisons_regressed = []
-
-            for m in program_metrics:
-                prog_value = program_metrics.get(m, 0)
-                parent_value = parent_metrics.get(m, 0)
-
-                # Only compare if both values are numeric
-                if isinstance(prog_value, (int, float)) and isinstance(parent_value, (int, float)):
-                    if prog_value > parent_value:
-                        numeric_comparisons_improved.append(True)
-                    else:
-                        numeric_comparisons_improved.append(False)
-
-                    if prog_value < parent_value:
-                        numeric_comparisons_regressed.append(True)
-                    else:
-                        numeric_comparisons_regressed.append(False)
-
-            # Determine outcome based on numeric comparisons
-            if numeric_comparisons_improved and all(numeric_comparisons_improved):
-                outcome = self.template_manager.get_fragment("attempt_all_metrics_improved")
-            elif numeric_comparisons_regressed and all(numeric_comparisons_regressed):
-                outcome = self.template_manager.get_fragment("attempt_all_metrics_regressed")
+            if parent_metrics and program_metrics:
+                cur_score = get_fitness_score(program_metrics, feature_dimensions or [])
+                par_score = get_fitness_score(parent_metrics, feature_dimensions or [])
+                delta = cur_score - par_score
+                if delta > 1e-4:
+                    outcome = f"Improved combined_score {par_score:.4f} -> {cur_score:.4f} (+{delta:.4f})"
+                elif delta < -1e-4:
+                    outcome = f"Regressed combined_score {par_score:.4f} -> {cur_score:.4f} ({delta:.4f})"
+                else:
+                    outcome = f"No change in combined_score ({cur_score:.4f})"
 
             previous_attempts_str += (
                 previous_attempt_template.format(
@@ -344,18 +327,12 @@ class PromptSampler:
             # Calculate fitness score (prefers combined_score, excludes feature dimensions)
             score = get_fitness_score(program.get("metrics", {}), feature_dimensions or [])
 
-            # Extract key features (this could be more sophisticated)
+            # Extract concise, direction-neutral key metrics
             key_features = program.get("key_features", [])
             if not key_features:
-                key_features = []
-                for name, value in program.get("metrics", {}).items():
-                    if isinstance(value, (int, float)):
-                        try:
-                            key_features.append(self.template_manager.get_fragment("top_program_metrics_prefix") + f" {name} ({value:.4f})")
-                        except (ValueError, TypeError):
-                            key_features.append(self.template_manager.get_fragment("top_program_metrics_prefix") + f" {name} ({value})")
-                    else:
-                        key_features.append(self.template_manager.get_fragment("top_program_metrics_prefix") + f" {name} ({value})")
+                key_features = self._summarize_key_metrics(
+                    program.get("metrics", {}), feature_dimensions
+                )
 
             key_features_str = ", ".join(key_features)
 
@@ -400,15 +377,12 @@ class PromptSampler:
                     # Calculate fitness score (prefers combined_score, excludes feature dimensions)
                     score = get_fitness_score(program.get("metrics", {}), feature_dimensions or [])
 
-                    # Extract key features
+                    # Extract concise, direction-neutral key metrics
                     key_features = program.get("key_features", [])
                     if not key_features:
-                        key_features = [
-                            self.template_manager.get_fragment("diverse_program_metrics_prefix") + f" {name}"
-                            for name in list(program.get("metrics", {}).keys())[
-                                :2
-                            ]  # Just first 2 metrics
-                        ]
+                        key_features = self._summarize_key_metrics(
+                            program.get("metrics", {}), feature_dimensions
+                        )
 
                     key_features_str = ", ".join(key_features)
 
@@ -480,7 +454,9 @@ class PromptSampler:
             program_type = self._determine_program_type(program, feature_dimensions or [])
 
             # Extract unique features (emphasizing diversity rather than just performance)
-            unique_features = self._extract_unique_features(program)
+            unique_features = self._extract_unique_features(
+                program, feature_dimensions=feature_dimensions, language=language
+            )
 
             inspiration_programs_str += (
                 inspiration_program_template.format(
@@ -530,7 +506,55 @@ class PromptSampler:
         else:
             return self.template_manager.get_fragment("inspiration_type_score_exploratory")
 
-    def _extract_unique_features(self, program: Dict[str, Any]) -> str:
+    def _summarize_key_metrics(
+        self,
+        metrics: Dict[str, Any],
+        feature_dimensions: Optional[List[str]] = None,
+    ) -> List[str]:
+        """Format concise, direction-neutral key=value metrics for prompt summaries."""
+        if not metrics:
+            return []
+        skip_flags = {
+            "compile_success",
+            "smoke_passed",
+            "stage1_passed",
+            "stage2_passed",
+            "stage3_passed",
+            "run_failed",
+            "infra_failed",
+            "timeout",
+            "error",
+        }
+        preferred: List[str] = ["combined_score", "sla_pass_fraction"]
+        for dim in feature_dimensions or []:
+            if dim not in preferred:
+                preferred.append(dim)
+        if "avg_throughput_share" in metrics and "avg_throughput_share" not in preferred:
+            preferred.append("avg_throughput_share")
+
+        chosen = [k for k in preferred if k in metrics and k not in skip_flags]
+        if not chosen:
+            chosen = [
+                k
+                for k, v in metrics.items()
+                if k not in skip_flags and isinstance(v, (int, float)) and not isinstance(v, bool)
+            ][:4]
+
+        parts: List[str] = []
+        for name in chosen:
+            val = metrics[name]
+            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                parts.append(f"{name}={val:.4f}")
+            else:
+                parts.append(f"{name}={val}")
+        return parts
+
+    def _extract_unique_features(
+        self,
+        program: Dict[str, Any],
+        feature_dimensions: Optional[List[str]] = None,
+        language: str = "python",
+    ) -> str:
         """
         Extract unique features of an inspiration program
 
@@ -553,23 +577,19 @@ class PromptSampler:
             ):
                 features.append(self.template_manager.get_fragment("inspiration_changes_prefix").format(changes=changes))
 
-        # Analyze metrics for standout characteristics
+        # Direction-neutral behavioural summary (avoids mislabelling high latency/PRB ratios as 'Excellent')
         metrics = program.get("metrics", {})
-        for metric_name, value in metrics.items():
-            if isinstance(value, (int, float)):
-                if value >= 0.9:
-                    features.append(f"{self.template_manager.get_fragment('inspiration_metrics_excellent').format(metric_name=metric_name, value=value)}")
-                elif value <= 0.3:
-                    features.append(f"{self.template_manager.get_fragment('inspiration_metrics_alternative').format(metric_name=metric_name)}")
+        features.extend(self._summarize_key_metrics(metrics, feature_dimensions))
 
         # Code-based features (simple heuristics)
         code = program.get("code", "")
         if code:
             code_lower = code.lower()
-            if "class" in code_lower and "def __init__" in code_lower:
-                features.append(self.template_manager.get_fragment("inspiration_code_with_class"))
-            if "numpy" in code_lower or "np." in code_lower:
-                features.append(self.template_manager.get_fragment("inspiration_code_with_numpy"))
+            if language.lower() == "python":
+                if "class" in code_lower and "def __init__" in code_lower:
+                    features.append(self.template_manager.get_fragment("inspiration_code_with_class"))
+                if "numpy" in code_lower or "np." in code_lower:
+                    features.append(self.template_manager.get_fragment("inspiration_code_with_numpy"))
             if "for" in code_lower and "while" in code_lower:
                 features.append(self.template_manager.get_fragment("inspiration_code_with_mixed_iteration"))
             if (
@@ -585,11 +605,11 @@ class PromptSampler:
 
         # Default if no specific features found
         if not features:
-            program_type = self._determine_program_type(program)
+            program_type = self._determine_program_type(program, feature_dimensions)
             features.append(self.template_manager.get_fragment("inspiration_no_features_postfix").format(program_type=program_type))
 
-        # Use num_top_programs as limit for features (similar to how we limit programs)
-        feature_limit = self.config.num_top_programs
+        # Use num_top_programs + 2 as limit so key behavioural metrics stay visible
+        feature_limit = max(4, self.config.num_top_programs + 2)
         return ", ".join(features[:feature_limit])
 
     def _apply_template_variations(self, template: str) -> str:

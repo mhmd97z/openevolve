@@ -330,6 +330,7 @@ class DatabaseConfig:
         },
     )
     feature_bins: Union[int, Dict[str, int]] = 10  # Can be int (all dims) or dict (per-dim)
+    feature_bounds: Optional[Dict[str, List[Union[float, int]]]] = None  # Optional stationary [min, max] per feature_dimension
     diversity_reference_size: int = 20  # Size of reference set for diversity calculation
 
     # Migration parameters for island-based evolution

@@ -548,7 +548,8 @@ class Evaluator:
                 partial_result = None
                 if hasattr(module, "get_partial_stage3_result"):
                     try:
-                        partial_result = module.get_partial_stage3_result(program_id)
+                        partial_stem = os.path.splitext(os.path.basename(program_path))[0]
+                        partial_result = module.get_partial_stage3_result(partial_stem)
                     except Exception as e:
                         logger.warning(
                             "module.get_partial_stage3_result() raised %s; "
@@ -566,12 +567,19 @@ class Evaluator:
                     # No partial snapshot — force failure metrics so the
                     # candidate cannot be promoted as a "best" program on
                     # the strength of its smoke-scenario score alone.
+                    merged_result.metrics["combined_score"] = 0.0
                     for failure_name, failure_value in (
-                        ("combined_score", 0.0),
                         ("avg_p95_latency_ratio", 1.0),
                         ("worst_p95_latency_ratio", 1.0),
+                        ("avg_p90_latency_ratio", 1.0),
+                        ("worst_p90_latency_ratio", 1.0),
+                        ("avg_all_dl_p90_prb_ratio", 1.0),
+                        ("worst_all_dl_p90_prb_ratio", 1.0),
                         ("avg_p95_prb_ratio", 1.0),
                         ("worst_p95_prb_ratio", 1.0),
+                        ("avg_throughput_share", 0.0),
+                        ("worst_throughput_share", 0.0),
+                        ("sla_pass_fraction", 0.0),
                     ):
                         if failure_name in merged_result.metrics:
                             merged_result.metrics[failure_name] = failure_value
@@ -589,7 +597,9 @@ class Evaluator:
                 return merged_result
             except Exception as e:
                 logger.error(f"Error in stage 3 evaluation: {str(e)}")
-                # Capture stage 3 failure, but keep previous results
+                # Force combined_score = 0.0 so the stage-2 smoke score never leaks
+                merged_result.metrics["combined_score"] = 0.0
+                merged_result.metrics["run_failed"] = 1.0
                 merged_result.artifacts.update(
                     {
                         "stage3_stderr": str(e),

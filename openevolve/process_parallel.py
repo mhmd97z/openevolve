@@ -3,6 +3,7 @@ Process-based parallel controller for true parallelism
 """
 
 import asyncio
+import hashlib
 import logging
 import multiprocessing as mp
 import pickle
@@ -198,10 +199,22 @@ def _run_iteration_worker(
 
         # Generate code modification (sync wrapper for async)
         try:
+            llm_kwargs: Dict[str, Any] = {}
+            if _worker_config.random_seed is not None:
+                llm_kwargs["seed"] = (
+                    int(
+                        hashlib.md5(
+                            f"{_worker_config.random_seed}:iter:{iteration}".encode()
+                        ).hexdigest()[:8],
+                        16,
+                    )
+                    % (2**31)
+                )
             llm_response = asyncio.run(
                 _worker_llm_ensemble.generate_with_context(
                     system_message=prompt["system"],
                     messages=[{"role": "user", "content": prompt["user"]}],
+                    **llm_kwargs,
                 )
             )
         except Exception as e:
@@ -295,6 +308,16 @@ def _run_iteration_worker(
             return SerializableResult(
                 error=f"Generated code exceeds maximum length ({len(child_code)} > {_worker_config.max_code_length})",
                 iteration=iteration,
+            )
+
+        # Skip evaluation if generated code is identical to parent or any existing program
+        normalized_child = child_code.strip()
+        if any(p.code.strip() == normalized_child for p in programs.values()):
+            return SerializableResult(
+                error="Duplicate child code (identical to existing program in database), skipping evaluation",
+                iteration=iteration,
+                prompt=prompt,
+                llm_response=llm_response,
             )
 
         # Evaluate the child program
@@ -574,12 +597,20 @@ class ProcessParallelController:
                     # Reconstruct program from dict
                     child_program = Program(**result.child_program_dict)
 
-                    # Skip adding programs that failed compilation — they carry no
-                    # useful behavioural signal and would pollute MAP-Elites cells.
+                    # Skip adding programs that failed compilation or hit unrecovered
+                    # infrastructure errors — they carry no valid behavioural signal
+                    # and would pollute MAP-Elites cells.
                     if child_program.metrics.get("compile_success", 1.0) == 0.0:
                         logger.warning(
                             "Iteration %d: program %s failed compilation, "
                             "not adding to database",
+                            completed_iteration,
+                            child_program.id,
+                        )
+                    elif child_program.metrics.get("infra_failed", 0.0) == 1.0:
+                        logger.warning(
+                            "Iteration %d: program %s hit infrastructure failure "
+                            "(infra_failed=1.0), not adding to database",
                             completed_iteration,
                             child_program.id,
                         )

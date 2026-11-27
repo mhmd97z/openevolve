@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import logging
 import os
 import time
@@ -90,10 +91,21 @@ async def run_iteration_with_shared_db(
         iteration_start = time.time()
 
         # Generate code modification
+        llm_kwargs = {}
+        if config.random_seed is not None:
+            llm_kwargs["seed"] = (
+                int(hashlib.md5(f"{config.random_seed}:iter:{iteration}".encode()).hexdigest()[:8], 16)
+                % (2**31)
+            )
         llm_response = await llm_ensemble.generate_with_context(
             system_message=prompt["system"],
             messages=[{"role": "user", "content": prompt["user"]}],
+            **llm_kwargs,
         )
+
+        if llm_response is None:
+            logger.warning(f"Iteration {iteration+1}: LLM returned None response")
+            return None
 
         # Parse the response
         if config.diff_based_evolution:
@@ -168,6 +180,14 @@ async def run_iteration_with_shared_db(
             logger.warning(
                 f"Iteration {iteration+1}: Generated code exceeds maximum length "
                 f"({len(child_code)} > {config.max_code_length})"
+            )
+            return None
+
+        # Skip evaluation if generated code is identical to an existing program
+        normalized_child = child_code.strip()
+        if any(p.code.strip() == normalized_child for p in database.programs.values()):
+            logger.warning(
+                f"Iteration {iteration+1}: Duplicate child code (identical to existing program in database), skipping evaluation"
             )
             return None
 

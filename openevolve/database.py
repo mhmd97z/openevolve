@@ -2201,6 +2201,15 @@ class ProgramDatabase:
         Returns:
             Scaled value in range [0, 1]
         """
+        bounds = getattr(self.config, "feature_bounds", None) or {}
+        if feature_name in bounds:
+            pair = bounds[feature_name]
+            if isinstance(pair, (list, tuple)) and len(pair) == 2:
+                lo, hi = float(pair[0]), float(pair[1])
+                if hi <= lo:
+                    return 0.5
+                return min(1.0, max(0.0, (value - lo) / (hi - lo)))
+
         if feature_name not in self.feature_stats:
             # No stats yet, return normalized by a reasonable default
             return min(1.0, max(0.0, value))

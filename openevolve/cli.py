@@ -119,6 +119,10 @@ async def main_async() -> int:
             config.llm.secondary_model = args.secondary_model
             print(f"Using secondary model: {config.llm.secondary_model}")
 
+        # Propagate --api-base to existing models when model names are unchanged
+        if args.api_base and not (args.primary_model or args.secondary_model):
+            config.llm.update_model_params({"api_base": args.api_base}, overwrite=True)
+
         # Rebuild models list to apply CLI overrides
         if args.primary_model or args.secondary_model:
             config.llm.rebuild_models()
